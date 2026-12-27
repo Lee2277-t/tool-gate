@@ -10,17 +10,30 @@ if (!existsSync(file)) {
   process.exit(0)
 }
 
-const rows = readFileSync(file, "utf8")
-  .split("\n")
-  .filter(Boolean)
-  .map((line) => {
-    try {
-      return JSON.parse(line)
-    } catch {
-      return null
-    }
-  })
-  .filter((row) => row && typeof row.turns === "number")
+const rows = []
+let invalid = 0
+for (const line of readFileSync(file, "utf8").split("\n")) {
+  if (!line.trim()) continue
+  let row
+  try {
+    row = JSON.parse(line)
+  } catch {
+    invalid++
+    continue
+  }
+  // All numeric fields are written by recordStats. Do not let partial rows poison totals.
+  if (!row || !Number.isInteger(row.turns) || row.turns < 1 ||
+      !Number.isInteger(row.reveals) || row.reveals < 0 ||
+      !Number.isInteger(row.hidden) || row.hidden < 0 ||
+      !Number.isFinite(row.savingsPerTurn) || row.savingsPerTurn < 0 ||
+      !Array.isArray(row.shown) ||
+      (row.firstRevealTurn != null && (!Number.isInteger(row.firstRevealTurn) || row.firstRevealTurn < 1))) {
+    invalid++
+    continue
+  }
+  rows.push(row)
+}
+if (invalid) console.log(`跳过 ${invalid} 条无效账本记录。`)
 
 if (rows.length === 0) {
   console.log("账本为空")
@@ -30,7 +43,7 @@ if (rows.length === 0) {
 // 同一个会话会有多条滚动记录（首轮 + 每 5 轮 + 卸载时各一条），按 sessionId 取最新。
 const bySession = new Map()
 for (const row of rows) {
-  const key = typeof row.sessionId === "string" ? row.sessionId : `anon-${rows.indexOf(row)}`
+  const key = typeof row.sessionId === "string" && row.sessionId ? row.sessionId : Symbol("anonymous")
   const prev = bySession.get(key)
   if (!prev || (row.turns ?? 0) >= (prev.turns ?? 0)) bySession.set(key, row)
 }
@@ -45,7 +58,8 @@ const totalSaved = sessions.reduce((sum, row) => sum + row.savingsPerTurn * row.
 const bucket = (turn) => (turn <= 1 ? "第1轮" : turn <= 5 ? "2-5轮" : turn <= 10 ? "6-10轮" : "10轮以后")
 const buckets = new Map()
 for (const row of revealed) {
-  const key = bucket(row.firstRevealTurn ?? 99)
+  if (row.firstRevealTurn == null) continue
+  const key = bucket(row.firstRevealTurn)
   buckets.set(key, (buckets.get(key) ?? 0) + 1)
 }
 
@@ -64,7 +78,8 @@ const late = revealed.filter((row) => (row.firstRevealTurn ?? 0) > 10)
 if (late.length > 0) {
   console.log(`\n晚放行（>10 轮）${late.length} 个，这些会话前期省得最多，但重建发生在历史较长时，值得单独看：`)
   for (const row of late.slice(0, 10)) {
-    console.log(`  ${row.sessionId.slice(0, 12)}… 第 ${row.firstRevealTurn} 轮首放，共 ${row.turns} 轮，放了 ${row.shown.join(",")}`)
+    const label = typeof row.sessionId === "string" && row.sessionId ? row.sessionId.slice(0, 12) + "…" : "匿名会话"
+    console.log(`  ${label} 第 ${row.firstRevealTurn} 轮首放，共 ${row.turns} 轮，放了 ${row.shown.join(",")}`)
   }
 }
 
